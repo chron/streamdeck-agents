@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<style>
+			body {
+				font: 13px -apple-system, Helvetica, sans-serif;
+				color: #d8d8d8;
+				background: #2d2d2d;
+				margin: 0;
+				padding: 14px;
+			}
+			label {
+				display: block;
+				margin-bottom: 6px;
+				color: #969696;
+				font-size: 12px;
+			}
+			select {
+				width: 100%;
+				padding: 5px;
+				background: #3d3d3d;
+				color: #d8d8d8;
+				border: 1px solid #4d4d4d;
+				border-radius: 4px;
+			}
+			p {
+				color: #7a7a7a;
+				font-size: 11px;
+				line-height: 1.5;
+				margin: 10px 0 0;
+			}
+		</style>
+	</head>
+	<body>
+		<label for="target">Process to restart</label>
+		<select id="target">
+			<option value="web">web — Rails</option>
+			<option value="worker">worker — Sidekiq</option>
+			<option value="web worker">web + worker</option>
+		</select>
+		<p>Runs <code>dev-restart</code> against the overmind control socket.</p>
+
+		<script>
+			let socket;
+			let context;
+			let settings = {};
+
+			const select = document.getElementById("target");
+
+			function connectElgatoStreamDeckSocket(port, uuid, registerEvent, _info, actionInfo) {
+				context = uuid;
+				try {
+					settings = JSON.parse(actionInfo).payload.settings ?? {};
+				} catch {
+					settings = {};
+				}
+				select.value = settings.target ?? "web";
+
+				socket = new WebSocket(`ws://127.0.0.1:${port}`);
+				socket.onopen = () => socket.send(JSON.stringify({ event: registerEvent, uuid }));
+			}
+
+			select.addEventListener("change", () => {
+				settings.target = select.value;
+				socket?.send(JSON.stringify({ event: "setSettings", context, payload: settings }));
+			});
+		</script>
+	</body>
+</html>

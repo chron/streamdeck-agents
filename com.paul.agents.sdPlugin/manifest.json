@@ -1,0 +1,111 @@
+{
+  "Name": "Claude Agents",
+  "Version": "0.1.0.0",
+  "Author": "Paul Prestidge",
+  "Description": "Live state for running Claude Code sessions: amber when an agent is blocked waiting on you, press to jump to its terminal tab.",
+  "Category": "Claude Agents",
+  "CategoryIcon": "imgs/category-icon",
+  "Icon": "imgs/plugin-icon",
+  "CodePath": "bin/plugin.js",
+  "SDKVersion": 2,
+  "Nodejs": {
+    "Version": "20",
+    "Debug": "enabled"
+  },
+  "Software": {
+    "MinimumVersion": "6.5"
+  },
+  "OS": [
+    {
+      "Platform": "mac",
+      "MinimumVersion": "12.0"
+    }
+  ],
+  "Actions": [
+    {
+      "Name": "Agent Slot",
+      "UUID": "com.paul.agents.slot",
+      "Icon": "imgs/action-icon",
+      "Tooltip": "Shows one running Claude session. Slot is taken from the key's column, so a row of these auto-fills left to right.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/key-default",
+          "TitleAlignment": "middle",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Next Waiting Agent",
+      "UUID": "com.paul.agents.next-waiting",
+      "Icon": "imgs/action-icon",
+      "Tooltip": "Counts agents blocked on a prompt. Press to jump to the next one.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/key-default",
+          "TitleAlignment": "middle",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "My PRs CI",
+      "UUID": "com.paul.agents.ci",
+      "Icon": "imgs/action-icon",
+      "Tooltip": "CI rollup across your open PRs. Press to open the failing one.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/key-default",
+          "TitleAlignment": "middle",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Review Queue",
+      "UUID": "com.paul.agents.reviews",
+      "Icon": "imgs/action-icon",
+      "Tooltip": "PRs awaiting your review. Press to open the GitHub search.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/key-default",
+          "TitleAlignment": "middle",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Slack Review Queue",
+      "UUID": "com.paul.agents.slack-reviews",
+      "Icon": "imgs/action-icon",
+      "Tooltip": "PRs posted in #pull-requests with no ✅ yet. The big number is how many nobody has claimed with 👀. Press to open the channel.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/key-default",
+          "TitleAlignment": "middle",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Dev Restart",
+      "UUID": "com.paul.agents.dev-restart",
+      "Icon": "imgs/action-icon",
+      "PropertyInspectorPath": "pi/dev-restart.html",
+      "Tooltip": "Runs dev-restart. Set the target (web, worker, \"web worker\") in the key's settings; defaults to web.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "imgs/key-default",
+          "TitleAlignment": "middle",
+          "ShowTitle": false
+        }
+      ]
+    }
+  ]
+}

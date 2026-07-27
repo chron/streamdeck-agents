@@ -1,0 +1,12 @@
+{
+  "repoDir": "~/workspace/your-repo",
+  "githubLogin": "your-github-login",
+  "reviewQuery": "is:open is:pr user-review-requested:@me",
+
+  "slackTokenFile": "~/some/project/.env",
+  "slackTokenVar": "SLACK_BOT_TOKEN",
+  "slackChannel": "C0000000000",
+  "slackTeam": "T0000000",
+  "slackUserId": "U0000000000",
+  "slackWindowDays": 7
+}

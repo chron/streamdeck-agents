@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+/** Renders the key faces to an HTML page, using live agent state when there is
+ * any and a worked example otherwise. Lets the design be judged without
+ * dragging keys onto the deck. */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import {
+	ciSvg,
+	devRestartSvg,
+	nextWaitingSvg,
+	reviewsSvg,
+	slackReviewsSvg,
+	slotSvg,
+} from "../com.paul.agents.sdPlugin/bin/render.js";
+
+const STATE_DIR = join(homedir(), ".claude", "agent-state");
+const OTTY_CLI = "/Applications/Otty.app/Contents/MacOS/otty-cli";
+const args = process.argv.slice(2);
+const forceExample = args.includes("--example");
+const OUT = args.find((a) => !a.startsWith("--")) ?? "/tmp/streamdeck-preview.html";
+
+function liveAgents() {
+	if (!existsSync(STATE_DIR)) return [];
+	return readdirSync(STATE_DIR)
+		.filter((f) => f.endsWith(".json") && !f.startsWith("."))
+		.map((f) => {
+			try {
+				return JSON.parse(readFileSync(join(STATE_DIR, f), "utf8"));
+			} catch {
+				return null;
+			}
+		})
+		.filter(Boolean)
+		.sort((a, b) => `${a.cwd}${a.session_id}`.localeCompare(`${b.cwd}${b.session_id}`));
+}
+
+function paneTitles() {
+	try {
+		const out = JSON.parse(execFileSync(OTTY_CLI, ["pane", "list", "--json"], { encoding: "utf8" }));
+		return new Map(
+			(out.data ?? []).map((p) => [p.id, String(p.process ?? "").replace(/^[✳✻✽*∗•]\s*/u, "").trim()]),
+		);
+	} catch {
+		return new Map();
+	}
+}
+
+const EXAMPLE = [
+	{ state: "awaiting", cwd: "/Users/paul/workspace/hub", pane_id: "x1", _title: "Commit and ship changes" },
+	{ state: "processing", cwd: "/Users/paul/workspace/hub", pane_id: "x2", _title: "Review package.json for unused deps" },
+	{ state: "processing", cwd: "/Users/paul/workspace/slackbot", pane_id: "x3", _title: "Create tool calling eval script" },
+	{ state: "idle", cwd: "/Users/paul/workspace/lgtm", pane_id: "x4", _title: "Wire up review webhook" },
+	{
+		state: "awaiting",
+		cwd: "/Users/paul/workspace/hub",
+		pane_id: "x5",
+		_title: "Backfill interview transcripts",
+		_snoozed: true,
+	},
+];
+
+const live = forceExample ? [] : liveAgents();
+const titles = paneTitles();
+const agents = live.length > 0 ? live : EXAMPLE;
+const source = live.length > 0 ? `${live.length} live agent(s)` : "example data";
+const waiting = agents.filter((a) => a.state === "awaiting" && !a._snoozed).length;
+const napping = agents.filter((a) => a.state === "awaiting" && a._snoozed).length;
+
+function cells(svgs) {
+	return svgs.map((svg) => `<div class="key">${svg}</div>`).join("");
+}
+
+function agentRow(pulse) {
+	const slots = [];
+	for (let i = 0; i < 5; i++) {
+		const agent = agents[i];
+		slots.push(
+			slotSvg(agent, {
+				title: agent?._title ?? titles.get(agent?.pane_id),
+				pulse,
+				snoozed: agent?._snoozed ?? false,
+			}),
+		);
+	}
+	return cells(slots);
+}
+
+function statusRow(pulse) {
+	return cells([
+		nextWaitingSvg(waiting, { pulse, snoozed: napping }),
+		nextWaitingSvg(0, { pulse, snoozed: 2 }),
+		ciSvg({ status: "passing", count: 3 }),
+		slackReviewsSvg({ unclaimed: 4, open: 11 }),
+		slackReviewsSvg({ error: "not_in_channel" }),
+		reviewsSvg(0),
+		devRestartSvg("web", "idle"),
+		devRestartSvg("worker", "running"),
+	]);
+}
+
+writeFileSync(
+	OUT,
+	`<!doctype html><meta charset="utf-8"><title>Stream Deck key preview</title>
+<style>
+  body { background:#0b0b0d; color:#e5e5e7; font:14px -apple-system,Helvetica,sans-serif; padding:32px; }
+  h1 { font-size:16px; font-weight:600; margin:0 0 4px; }
+  p { color:#8e8e93; margin:0 0 28px; }
+  h2 { font-size:12px; font-weight:600; color:#8e8e93; text-transform:uppercase;
+       letter-spacing:.06em; margin:28px 0 10px; }
+  .row { display:flex; gap:10px; }
+  .key { width:72px; height:72px; border-radius:9px; overflow:hidden;
+         box-shadow:0 2px 6px #0008; }
+  .note { margin-top:28px; color:#8e8e93; font-size:12px; max-width:46em; line-height:1.6; }
+</style>
+<h1>Stream Deck &mdash; Claude agent board</h1>
+<p>Rendered from ${source}. Row 1 is agents, row 2 is status and actions.</p>
+<h2>Row 1 &mdash; agents</h2><div class="row">${agentRow(false)}</div>
+<h2>Row 1, pulse on (amber keys alternate twice a second)</h2>
+<div class="row">${agentRow(true)}</div>
+<h2>Row 2 &mdash; status and actions</h2><div class="row">${statusRow(false)}</div>
+<p class="note">Amber = blocked on a permission prompt, showing how long it has
+been waiting. Green = working. Grey = turn finished. Press any slot to jump to
+that agent&rsquo;s terminal tab; press the counter to jump to the next blocked one.
+Row 2 numbers are illustrative &mdash; the live keys poll <code>gh</code> every 60s.</p>
+`,
+);
+
+console.log(`wrote ${OUT} (${source})`);
