@@ -350,6 +350,7 @@ function assignSlots() {
 }
 
 function render() {
+	loadSnoozed();
 	const agents = readAgents();
 	const blocked = agents.filter((a) => a.state === "awaiting");
 	const waiting = blocked.filter((a) => !isSnoozed(a));
