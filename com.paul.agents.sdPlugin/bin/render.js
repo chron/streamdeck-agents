@@ -9,6 +9,10 @@ export const THEME = {
 	// A blocked agent you've chosen to leave alone: still legibly amber, but
 	// dimmed and never pulsing, so it stops competing for attention.
 	snoozed: { bg: "#2b2317", bgPulse: "#2b2317", text: "#9c8a66", dot: "#8a6a30" },
+	// A finished turn you haven't reviewed yet. Wants you, but nothing is
+	// blocked, so it's steady rather than pulsing.
+	review: { bg: "#13294b", bgPulse: "#13294b", text: "#c4d8ff", dot: "#5b9bff" },
+	reviewSnoozed: { bg: "#18202e", bgPulse: "#18202e", text: "#7d8aa3", dot: "#3d5a8a" },
 };
 
 export function escapeXml(s) {
@@ -58,8 +62,13 @@ export function slotSvg(agent, { title = "", pulse = false, now = Date.now(), sn
 		);
 	}
 
-	const muted = snoozed && agent.state === "awaiting";
-	const t = muted ? THEME.snoozed : (THEME[agent.state] ?? THEME.idle);
+	const wantsYou = agent.state === "awaiting" || agent.state === "review";
+	const muted = snoozed && wantsYou;
+	const t = muted
+		? agent.state === "review"
+			? THEME.reviewSnoozed
+			: THEME.snoozed
+		: (THEME[agent.state] ?? THEME.idle);
 	const bg = agent.state === "awaiting" && pulse && !muted ? t.bgPulse : t.bg;
 	const repo = String(agent.cwd ?? "").split("/").filter(Boolean).pop() ?? "?";
 	const lines = wrap(title || agent.state, 13, 3);
@@ -72,11 +81,11 @@ export function slotSvg(agent, { title = "", pulse = false, now = Date.now(), sn
 		)
 		.join("");
 
-	// How long it's been blocked is the number that actually matters, so an
-	// amber key trades its status dot for the elapsed wait.
+	// How long it's been waiting on you is the number that actually matters, so
+	// a key that wants you trades its status dot for the elapsed wait.
 	const waited = Math.floor(now / 1000 - Number(agent.updated_at ?? 0));
 	const footer =
-		agent.state === "awaiting" && Number.isFinite(waited)
+		wantsYou && Number.isFinite(waited)
 			? `<text x="36" y="68" font-family="Helvetica" font-size="11" font-weight="700"` +
 				` fill="${t.dot}" text-anchor="middle">${escapeXml(shortDuration(waited))}</text>`
 			: `<circle cx="36" cy="65" r="3.5" fill="${t.dot}"/>`;

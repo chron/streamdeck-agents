@@ -1,8 +1,9 @@
 # streamdeck-agents
 
 A Stream Deck board for running Claude Code sessions. Each key is one agent:
-amber when it's blocked waiting on you, green while it's working, grey when the
-turn is done. Press a key to jump to that agent's terminal tab.
+amber when it's blocked waiting on you, blue when a T3 Code thread has finished
+and you haven't reviewed it, green while it's working, grey when the turn is
+done. Press a key to jump to that agent's Rex pane or T3 Code thread.
 
 The point is peripheral vision. Running several agents at once, the expensive
 failure is an agent sitting blocked on a permission prompt while you're looking
@@ -41,7 +42,35 @@ agent often yields while it works, firing a Stop even though the turn isn't
 over; without this the key would flick grey mid-turn.
 
 Dead sessions are pruned two ways: `SessionEnd` removes the file, and the plugin
-skips any file whose pid is no longer alive (covering a hard kill).
+skips any file whose pid is no longer alive (covering a hard kill). T3 Code
+threads are the exception; see below.
+
+### T3 Code threads
+
+Claude sessions run by T3 Code get `T3CODE_THREAD_ID`, which the hook records.
+For those agents the plugin polls `~/.t3/bin/t3 thread show <id> --json` and
+lets T3's view decide the key:
+
+| T3 says | Key |
+| --- | --- |
+| a pending approval or question | amber |
+| running, or background work still going | green |
+| completed or failed, not settled | blue, with time since it finished |
+| settled | grey |
+
+A hook newer than the last poll still wins, so starting a turn turns the key
+green straight away. T3's own snooze dims a key the same way holding it does.
+
+T3 stops an idle thread's Claude process within minutes, so a thread stays on
+the board after its process exits, and `SessionEnd` keeps its file. The plugin
+deletes the file once T3 reports the thread settled, archived or gone. T3 can
+also restart a thread's process under a new session; the newest file per thread
+wins.
+
+Pressing the key opens `t3code://threads/<environment>/<thread>`, built from
+the thread's `link`. Each `t3` call boots the app's bundled Node, so the plugin
+polls one thread at a time: every 5s while active, every 20s otherwise, and
+straight away after a hook.
 
 ## Actions
 
@@ -181,7 +210,8 @@ confirms registration.
   first press asks for permission for Stream Deck to control Rex.
 - AppleScript session IDs are the CLI's session ID prefixed with the server's
   ID, so the script matches with `ends with`.
-- An agent outside Rex still shows its state and repo, but can't be jumped to.
+- An agent outside Rex and T3 Code still shows its state and repo, but can't be
+  jumped to.
 - Claude Code hot-reloads `settings.json` hooks into already-running sessions,
   so `tools/wire-hooks.py` takes effect without restarting anything. A session
   appears on the board at its next hook — an idle one sitting at the prompt has

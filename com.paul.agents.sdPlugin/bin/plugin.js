@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import * as SD from "@elgato/streamdeck";
 
 import { ciSvg, devRestartSvg, nextWaitingSvg, reviewsSvg, slackReviewsSvg, slotSvg, toDataUri } from "./render.js";
+import { T3_ACTIVE, t3DeepLink, wantsYou, withT3Thread } from "./t3.js";
 
 // The package ships both a default and a named export depending on resolution.
 const streamDeck = SD.default ?? SD.streamDeck;
@@ -19,6 +20,8 @@ const REX_CLI = join(
 	"Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
 );
 const GH = "/opt/homebrew/bin/gh";
+// A launcher T3 Code writes on install; it runs the app's bundled CLI.
+const T3_CLI = join(homedir(), ".t3", "bin", "t3");
 const DEV_RESTART = join(homedir(), "bin", "dev-restart");
 
 const CONFIG_PATH = join(homedir(), ".config", "streamdeck-agents", "config.json");
@@ -69,6 +72,8 @@ const keys = new Map();
 const lastImage = new Map();
 /** pane_id (a Rex block ID) -> { title }, refreshed from the terminal. */
 let paneInfo = new Map();
+/** thread_id -> { thread, fetchedAt, hookAt } from `t3 thread show`. */
+const threads = new Map();
 /** Cached `gh` results; nulls mean "not fetched yet" so keys can render unknown. */
 let github = { ci: { status: "unknown", count: 0, failingUrl: null }, reviews: null, repoUrl: null };
 /** Cached #pull-requests reading, or `{error}` when Slack can't be read. */
@@ -86,6 +91,7 @@ let pulseOn = false;
  * later still pulses. */
 function isSnoozed(agent) {
 	if (!agent) return false;
+	if (agent.t3Snoozed && wantsYou(agent)) return true;
 	return snoozed.get(agent.session_id) === agent.updated_at;
 }
 
@@ -129,17 +135,30 @@ function readAgents() {
 		if (!file.endsWith(".json") || file.startsWith(".")) continue;
 		try {
 			const agent = JSON.parse(readFileSync(join(STATE_DIR, file), "utf8"));
-			if (!alive(agent.pid)) continue;
-			if (now - Number(agent.updated_at) * 1000 > STALE_MS) continue;
+			agent.alive = alive(agent.pid);
+			// T3 Code stops an idle thread's Claude process within minutes, so a
+			// thread outlives its process until T3 says it's settled.
+			if (!agent.thread_id && !agent.alive) continue;
+			if (!agent.thread_id && now - Number(agent.updated_at) * 1000 > STALE_MS) continue;
 			agents.push(agent);
 		} catch {
 			// A file mid-write or hand-edited: skip it rather than kill the board.
 		}
 	}
+	// T3 can restart a thread's Claude process under a new session, leaving the
+	// old one's file behind. Only the newest speaks for the thread.
+	const newest = new Map();
+	for (const agent of agents) {
+		if (!agent.thread_id) continue;
+		const seen = newest.get(agent.thread_id);
+		if (!seen || agent.updated_at > seen.updated_at) newest.set(agent.thread_id, agent);
+	}
+	const current = agents.filter((a) => !a.thread_id || newest.get(a.thread_id) === a);
 	// Sorted by a stable key so a key keeps showing the same agent as others
 	// come and go — a board that reshuffles is unreadable at a glance.
-	agents.sort((a, b) => `${a.cwd}${a.session_id}`.localeCompare(`${b.cwd}${b.session_id}`));
-	return agents;
+	const key = (a) => `${a.cwd}${a.thread_id || a.session_id}`;
+	current.sort((a, b) => key(a).localeCompare(key(b)));
+	return current;
 }
 
 /** Never start a Rex server just to ask it about panes. */
@@ -172,6 +191,79 @@ async function refreshPaneInfo() {
 		next.set(id, { title: String(results[i].title ?? "").replace(/^[✳✻✽*∗•]\s*/u, "").trim() });
 	});
 	paneInfo = next;
+}
+
+// Each `t3` call boots the app's bundled Node, so threads are polled one at a
+// time and no more often than their state can plausibly change.
+const T3_ACTIVE_POLL_MS = 5_000;
+const T3_IDLE_POLL_MS = 20_000;
+let t3Busy = false;
+
+/** Resolves the thread, `"gone"` when T3 no longer has it, or null when T3
+ * couldn't be asked. */
+function t3Thread(id) {
+	return new Promise((resolve) => {
+		execFile(T3_CLI, ["thread", "show", id, "--json", "--messages", "0"], { timeout: 10_000 }, (err, stdout) => {
+			if (err) return resolve(/no longer available/.test(`${stdout}${err.message}`) ? "gone" : null);
+			try {
+				resolve(JSON.parse(stdout).thread ?? null);
+			} catch {
+				resolve(null);
+			}
+		});
+	});
+}
+
+function forgetSession(agent) {
+	rmSync(join(STATE_DIR, `${agent.session_id}.json`), { force: true });
+	threads.delete(agent.thread_id);
+}
+
+/** Settled, archived or deleted, with no process left to fire another hook. */
+function threadFinished(agent, thread) {
+	if (agent.alive) return false;
+	if (thread === "gone") return true;
+	return thread.archived === true || (thread.settled === true && !T3_ACTIVE.has(thread.status) && !(thread.pendingRequestCount > 0));
+}
+
+/** A hook firing means the thread just changed, so it jumps the poll queue. */
+function threadDue(agent, now) {
+	const known = threads.get(agent.thread_id);
+	if (!known || known.hookAt !== agent.updated_at) return true;
+	const busy = T3_ACTIVE.has(known.thread.status) || known.thread.pendingRequestCount > 0;
+	return now - known.fetchedAt > (busy ? T3_ACTIVE_POLL_MS : T3_IDLE_POLL_MS);
+}
+
+async function refreshThreads() {
+	if (t3Busy) return;
+	t3Busy = true;
+	try {
+		const agents = readAgents().filter((a) => a.thread_id);
+		const live = new Set(agents.map((a) => a.thread_id));
+		for (const id of threads.keys()) if (!live.has(id)) threads.delete(id);
+		for (const agent of agents) {
+			if (!threadDue(agent, Date.now())) continue;
+			const thread = await t3Thread(agent.thread_id);
+			if (!thread) continue;
+			if (threadFinished(agent, thread)) forgetSession(agent);
+			else threads.set(agent.thread_id, { thread, fetchedAt: Date.now(), hookAt: agent.updated_at });
+		}
+	} finally {
+		t3Busy = false;
+	}
+	render();
+}
+
+function withThread(agent) {
+	return withT3Thread(agent, agent.thread_id && threads.get(agent.thread_id));
+}
+
+/** A T3 thread whose process has gone only stays on the board once T3 has
+ * confirmed it still has something to show. */
+function boardAgents() {
+	return readAgents()
+		.filter((a) => a.alive || threads.has(a.thread_id))
+		.map(withThread);
 }
 
 function rollupStatus(rollup) {
@@ -313,6 +405,8 @@ async function refreshSlackReviews() {
 }
 
 async function focusAgent(agent) {
+	const threadLink = t3DeepLink(agent?.link);
+	if (threadLink) return execFile("/usr/bin/open", [threadLink], () => {});
 	const blockId = agent?.pane_id;
 	if (!blockId?.startsWith("block:")) return;
 	// Looked up at press time because a pane keeps its ID when its tab moves
@@ -351,7 +445,7 @@ function assignSlots() {
 
 function render() {
 	loadSnoozed();
-	const agents = readAgents();
+	const agents = boardAgents();
 	const blocked = agents.filter((a) => a.state === "awaiting");
 	const waiting = blocked.filter((a) => !isSnoozed(a));
 	const napping = blocked.length - waiting.length;
@@ -378,7 +472,7 @@ function render() {
 			default: {
 				const agent = agents[entry.slot];
 				svg = slotSvg(agent, {
-					title: paneInfo.get(agent?.pane_id)?.title,
+					title: agent?.title ?? paneInfo.get(agent?.pane_id)?.title,
 					pulse: pulseOn,
 					now,
 					snoozed: isSnoozed(agent),
@@ -451,7 +545,7 @@ const pressedAt = new Map();
 /** Parks a blocked agent: stops the pulse and takes it out of the waiting
  * count, without hiding that it's still blocked. */
 function snooze(agents) {
-	const targets = agents.filter((a) => a?.state === "awaiting" && !isSnoozed(a));
+	const targets = agents.filter((a) => wantsYou(a) && !isSnoozed(a));
 	if (targets.length === 0) return false;
 	for (const agent of targets) snoozed.set(agent.session_id, agent.updated_at);
 	saveSnoozed(readAgents());
@@ -465,7 +559,7 @@ streamDeck.actions.onKeyDown((ev) => {
 
 streamDeck.actions.onKeyUp((ev) => {
 	const entry = keys.get(ev.action.id);
-	const agents = readAgents();
+	const agents = boardAgents();
 	const held = Date.now() - (pressedAt.get(ev.action.id) ?? Date.now());
 	pressedAt.delete(ev.action.id);
 
@@ -488,8 +582,13 @@ streamDeck.actions.onKeyUp((ev) => {
 
 	switch (ev.action.manifestId) {
 		case NEXT_WAITING: {
+			// Blocked agents first; with none, the oldest finished turn to review.
 			const waiting = agents.filter((a) => a.state === "awaiting" && !isSnoozed(a));
-			if (waiting.length > 0) focusAgent(waiting[0]);
+			const review = agents
+				.filter((a) => a.state === "review" && !isSnoozed(a))
+				.sort((a, b) => a.updated_at - b.updated_at);
+			const next = waiting[0] ?? review[0];
+			if (next) focusAgent(next);
 			return;
 		}
 		case CI: {
@@ -525,6 +624,7 @@ streamDeck.connect();
 
 loadSnoozed();
 refreshPaneInfo();
+refreshThreads();
 refreshGitHub();
 refreshSlackReviews();
 render();
@@ -542,7 +642,10 @@ if (existsSync(STATE_DIR)) {
 let tick = 0;
 setInterval(() => {
 	pulseOn = !pulseOn;
-	if (++tick % 4 === 0) refreshPaneInfo();
+	if (++tick % 4 === 0) {
+		refreshPaneInfo();
+		refreshThreads();
+	}
 	render();
 }, 600);
 

@@ -36,9 +36,17 @@ json_str() {
 sid="${CLAUDE_CODE_SESSION_ID:-$(json_str session_id)}"
 [ -n "$sid" ] || exit 0
 
+# A T3 Code thread outlives its Claude process: T3 ends idle sessions within
+# minutes, and a finished turn still wants reviewing. The plugin removes the
+# file once T3 reports the thread settled.
+thread="${T3CODE_THREAD_ID:-}"
+
 if [ "$state" = end ]; then
-    rm -f "$dir/$sid.json"
-    exit 0
+    if [ -z "$thread" ]; then
+        rm -f "$dir/$sid.json"
+        exit 0
+    fi
+    state=idle
 fi
 
 cwd="$(json_str cwd)"
@@ -60,6 +68,6 @@ mkdir -p "$dir"
 # half-written file.
 tmp="$dir/.$sid.$$.tmp"
 cat > "$tmp" <<EOF
-{"session_id":"$sid","state":"$state","cwd":"$cwd","pane_id":"$pane","pid":"$pid","bypass":$bypass,"updated_at":$(date +%s)}
+{"session_id":"$sid","state":"$state","cwd":"$cwd","pane_id":"$pane","thread_id":"$thread","pid":"$pid","bypass":$bypass,"updated_at":$(date +%s)}
 EOF
 mv -f "$tmp" "$dir/$sid.json"
