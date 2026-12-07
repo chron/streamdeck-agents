@@ -18,7 +18,10 @@ import {
 } from "../com.paul.agents.sdPlugin/bin/render.js";
 
 const STATE_DIR = join(homedir(), ".claude", "agent-state");
-const OTTY_CLI = "/Applications/Otty.app/Contents/MacOS/otty-cli";
+const REX_CLI = join(
+	homedir(),
+	"Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+);
 const args = process.argv.slice(2);
 const forceExample = args.includes("--example");
 const OUT = args.find((a) => !a.startsWith("--")) ?? "/tmp/streamdeck-preview.html";
@@ -38,15 +41,20 @@ function liveAgents() {
 		.sort((a, b) => `${a.cwd}${a.session_id}`.localeCompare(`${b.cwd}${b.session_id}`));
 }
 
-function paneTitles() {
-	try {
-		const out = JSON.parse(execFileSync(OTTY_CLI, ["pane", "list", "--json"], { encoding: "utf8" }));
-		return new Map(
-			(out.data ?? []).map((p) => [p.id, String(p.process ?? "").replace(/^[✳✻✽*∗•]\s*/u, "").trim()]),
-		);
-	} catch {
-		return new Map();
+function paneTitles(agents) {
+	const titles = new Map();
+	for (const { pane_id: id } of agents) {
+		if (!id?.startsWith("block:")) continue;
+		try {
+			const out = JSON.parse(
+				execFileSync(REX_CLI, ["--autostart=false", "block", "call", "-b", id, "title"], { encoding: "utf8" }),
+			);
+			titles.set(id, String(out.title ?? "").replace(/^[✳✻✽*∗•]\s*/u, "").trim());
+		} catch {
+			// A pane that's gone or a Rex that isn't running just leaves the label blank.
+		}
 	}
+	return titles;
 }
 
 const EXAMPLE = [
@@ -64,7 +72,7 @@ const EXAMPLE = [
 ];
 
 const live = forceExample ? [] : liveAgents();
-const titles = paneTitles();
+const titles = paneTitles(live);
 const agents = live.length > 0 ? live : EXAMPLE;
 const source = live.length > 0 ? `${live.length} live agent(s)` : "example data";
 const waiting = agents.filter((a) => a.state === "awaiting" && !a._snoozed).length;

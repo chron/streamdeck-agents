@@ -9,7 +9,7 @@ failure is an agent sitting blocked on a permission prompt while you're looking
 at something else. An amber key catches your eye without alt-tabbing through
 every pane to find out which one stopped.
 
-Built for a Stream Deck MK.2 (15 keys), macOS, and the Otty terminal.
+Built for a Stream Deck MK.2 (15 keys), macOS, and the Rex terminal.
 
 ## How it works
 
@@ -19,12 +19,12 @@ Three pieces:
    invocation writes `~/.claude/agent-state/<session-id>.json` with the session's
    state, cwd, pid and terminal pane id.
 2. **`com.paul.agents.sdPlugin/`** — the Stream Deck plugin. Watches that
-   directory, renders an SVG per key, and shells out to `otty` to jump tabs.
+   directory, renders an SVG per key, and shells out to `rex` to jump to panes.
 3. **`tools/`** — icon generation and an HTML preview of the key faces.
 
-State is a plain directory of files rather than an IPC channel because the
-`cmux` and `otty` hooks already in `~/.claude/settings.json` are each guarded on
-their own terminal's env var, so neither can be the source of truth for both.
+State is a plain directory of files rather than a terminal integration, so
+sessions outside Rex (such as T3 Code) still appear on the board, just without
+a pane to jump to.
 
 ### States
 
@@ -154,7 +154,7 @@ pkill -f "com.paul.agents.sdPlugin/bin/plugin.js"
 Preview the key faces without touching hardware:
 
 ```sh
-node tools/preview.js --example /tmp/preview.html && otty view /tmp/preview.html
+node tools/preview.js --example /tmp/preview.html && open /tmp/preview.html
 ```
 
 Logs land in `com.paul.agents.sdPlugin/logs/`; Stream Deck's own log is
@@ -163,12 +163,11 @@ confirms registration.
 
 ## Notes and gotchas
 
-- `OTTY_PANE_ID` is exported **without** the `p_` prefix that `otty pane list`
-  reports. The hook normalises it.
-- Key labels come from `tab.title`, **not** `pane.process`. The two diverge: a
-  tab renamed with `otty-title` keeps its custom `title` while `process` still
-  shows whatever the pane's process last set (a tab named "Otty agent titles"
-  reported `process` as `RESIDUE-CHECK`).
+- The hook records `$REX_BLOCK`, the full ID of Claude's pane. Key labels come
+  from `rex block call -b <id> title`, the terminal title Claude sets, so they
+  track the session's live title.
+- The plugin calls `rex` by its full path inside the Rex app's server bundle,
+  with `--autostart=false` so a key press never starts a server.
 - Quitting Stream Deck over AppleScript reports `-128 User cancelled` even when
   the quit succeeds. Check the pid, don't trust the error.
 - Editing `bin/*.js` only needs a plugin respawn, but **manifest changes (new
@@ -176,13 +175,13 @@ confirms registration.
 - Key actions fire on **key up**, not key down, so a hold can be told apart from
   a tap. Snoozes persist to `~/.claude/agent-state/.snoozed.json`, dot-prefixed
   so the state reader skips it.
-- `otty tab focus <id>` honours its selector — unlike `otty tab rename`, which
-  ignores every selector form and renames whichever tab is focused.
-- Focusing a tab doesn't raise Otty if another app is frontmost, hence the
-  follow-up `open -a Otty`.
-- Task labels come from `otty pane list`, not the state files, so they track
-  Claude's live pane title. An agent in a non-Otty terminal still shows its
-  state and repo, but can't be jumped to.
+- `rex focus <block>` selects a pane but doesn't switch the session the app is
+  showing, and AppleScript's `show` switches the session without raising the
+  app. Focusing therefore runs `show`, then `rex focus`, then `open -a Rex`. The
+  first press asks for permission for Stream Deck to control Rex.
+- AppleScript session IDs are the CLI's session ID prefixed with the server's
+  ID, so the script matches with `ends with`.
+- An agent outside Rex still shows its state and repo, but can't be jumped to.
 - Claude Code hot-reloads `settings.json` hooks into already-running sessions,
   so `tools/wire-hooks.py` takes effect without restarting anything. A session
   appears on the board at its next hook — an idle one sitting at the prompt has

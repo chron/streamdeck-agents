@@ -13,7 +13,11 @@ const streamDeck = SD.default ?? SD.streamDeck;
 const STATE_DIR = join(homedir(), ".claude", "agent-state");
 // Dot-prefixed so `readAgents` skips it while it sits alongside the state files.
 const SNOOZE_PATH = join(STATE_DIR, ".snoozed.json");
-const OTTY_CLI = "/Applications/Otty.app/Contents/MacOS/otty-cli";
+// The Rex app keeps its CLI inside the versioned server bundle; `Current` tracks updates.
+const REX_CLI = join(
+	homedir(),
+	"Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+);
 const GH = "/opt/homebrew/bin/gh";
 const DEV_RESTART = join(homedir(), "bin", "dev-restart");
 
@@ -63,7 +67,7 @@ const SLACK_POLL_MS = 90_000;
 const keys = new Map();
 /** Last image sent per action id, so unchanged keys aren't rewritten. */
 const lastImage = new Map();
-/** pane_id -> { title, tab_id }, refreshed from the terminal. */
+/** pane_id (a Rex block ID) -> { title }, refreshed from the terminal. */
 let paneInfo = new Map();
 /** Cached `gh` results; nulls mean "not fetched yet" so keys can render unknown. */
 let github = { ci: { status: "unknown", count: 0, failingUrl: null }, reviews: null, repoUrl: null };
@@ -138,35 +142,36 @@ function readAgents() {
 	return agents;
 }
 
-function refreshPaneInfo() {
-	execFile(OTTY_CLI, ["pane", "list", "--json"], { timeout: 3000 }, (paneErr, paneOut) => {
-		if (paneErr) return;
-		execFile(OTTY_CLI, ["tab", "list", "--json"], { timeout: 3000 }, (tabErr, tabOut) => {
+/** Never start a Rex server just to ask it about panes. */
+function rex(args, callback) {
+	execFile(REX_CLI, ["--autostart=false", ...args], { timeout: 3000 }, callback);
+}
+
+function rexJson(args) {
+	return new Promise((resolve) => {
+		rex(args, (err, stdout) => {
+			if (err) return resolve(null);
 			try {
-				// `tab.title` is what the user sees and what `otty-title` sets;
-				// `pane.process` is the raw process string and can be something
-				// else entirely (a running command, a leftover title).
-				const titles = new Map();
-				if (!tabErr) {
-					for (const tab of JSON.parse(tabOut).data ?? []) {
-						titles.set(tab.id, String(tab.title ?? "").trim());
-					}
-				}
-				const next = new Map();
-				for (const pane of JSON.parse(paneOut).data ?? []) {
-					const raw = titles.get(pane.tab_id) || String(pane.process ?? "");
-					next.set(pane.id, {
-						// Claude prefixes its own titles with a status glyph.
-						title: raw.replace(/^[✳✻✽*∗•]\s*/u, "").trim(),
-						tab_id: pane.tab_id,
-					});
-				}
-				paneInfo = next;
+				resolve(JSON.parse(stdout));
 			} catch {
-				// Leave the previous map in place.
+				resolve(null);
 			}
 		});
 	});
+}
+
+/** Labels come from the terminal title Claude sets on its own pane, so they
+ * track renames live rather than whatever the state file last recorded. */
+async function refreshPaneInfo() {
+	const panes = [...new Set(readAgents().map((a) => a.pane_id).filter((id) => id?.startsWith("block:")))];
+	const results = await Promise.all(panes.map((id) => rexJson(["block", "call", "-b", id, "title"])));
+	const next = new Map();
+	panes.forEach((id, i) => {
+		if (!results[i]) return;
+		// Claude prefixes its own titles with a status glyph.
+		next.set(id, { title: String(results[i].title ?? "").replace(/^[✳✻✽*∗•]\s*/u, "").trim() });
+	});
+	paneInfo = next;
 }
 
 function rollupStatus(rollup) {
@@ -307,12 +312,21 @@ async function refreshSlackReviews() {
 	render();
 }
 
-function focusAgent(agent) {
-	const tabId = paneInfo.get(agent?.pane_id)?.tab_id;
-	if (!tabId) return;
-	execFile(OTTY_CLI, ["tab", "focus", tabId], { timeout: 3000 }, () => {
-		// Focusing a tab doesn't raise the app if another one is frontmost.
-		execFile("/usr/bin/open", ["-a", "Otty"], () => {});
+async function focusAgent(agent) {
+	const blockId = agent?.pane_id;
+	if (!blockId?.startsWith("block:")) return;
+	// Looked up at press time because a pane keeps its ID when its tab moves
+	// to another session.
+	const sessionId = (await rexJson(["block", "inspect", blockId, "--json"]))?.session_id;
+	if (!sessionId) return;
+	// `rex focus` selects the pane but doesn't switch the session the app is
+	// showing, and `show` switches it without raising the app. AppleScript
+	// session IDs are prefixed with the server's ID, hence `ends with`.
+	const script = `tell application "Rex" to show (first session whose id ends with "${sessionId}")`;
+	execFile("/usr/bin/osascript", ["-e", script], { timeout: 5000 }, () => {
+		rex(["focus", blockId], () => {
+			execFile("/usr/bin/open", ["-a", "Rex"], () => {});
+		});
 	});
 }
 

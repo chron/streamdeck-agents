@@ -2,9 +2,8 @@
 # Records a Claude Code session's lifecycle state to a file the Stream Deck
 # plugin watches.
 #
-# Deliberately terminal-agnostic: the cmux and otty hooks in ~/.claude/settings.json
-# are each guarded on their own terminal's env var, so neither can be the source
-# of truth. This writes a plain file that any consumer can read.
+# Deliberately a plain file rather than a terminal integration, so sessions
+# outside Rex (such as T3 Code) still show up, just without a pane to jump to.
 #
 # Args:
 #   $1  state — processing | idle | awaiting | end
@@ -45,9 +44,8 @@ fi
 cwd="$(json_str cwd)"
 [ -n "$cwd" ] || cwd="$PWD"
 
-# `otty pane list` reports ids with a p_ prefix that the env var omits.
-pane=""
-[ -n "$OTTY_PANE_ID" ] && pane="p_${OTTY_PANE_ID#p_}"
+# Rex sets REX_BLOCK to the full ID of the pane Claude runs in.
+pane="${REX_BLOCK:-}"
 
 pid="${CLAUDE_PID:-$PPID}"
 
